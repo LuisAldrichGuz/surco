@@ -23,6 +23,7 @@ Las animaciones usan audio simulado.
 - Marcas las rolas en la lista: una se graba sola; varias se graban de corrido, un lado a la vez, y se separan solas
 - La grabación de corrido se conserva: al recortar una rola ves la grabación completa y puedes recuperar lo que le falte
 - Si una rola se quedó con el final de otra, las unes desde el recorte y mueves la barra, sin volver a grabar
+- Si la lista de internet trae una rola menos, la agregas desde el recorte y la sacas de la grabación que ya tienes
 - Reproductor y recorte no destructivo en la barra inferior, con zoom hasta 2 segundos
 - Escucha en vivo, con onda en pantalla y selector de salida (Chrome)
 - Limpieza no destructiva: anti-retumbe, clics, zumbido de 60 Hz y estática (con huella del surco vacío, 6 a 12 dB y solo en agudos). La toma original queda intacta

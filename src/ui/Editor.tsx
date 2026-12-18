@@ -38,6 +38,8 @@ export interface EditorProps {
   onRerecord?(): void
   /** pegar esta rola con la que sigue para mover dónde se separan */
   join?: { title: string; run(): void }
+  /** falta una rola en la lista: empieza en `at` */
+  onAdd?(at: number, bounds: number[], seconds: number): void
 }
 
 const CLOSEST = 2 // segundos visibles con el zoom al máximo
@@ -283,6 +285,19 @@ export function Editor(props: EditorProps) {
           {props.join && (
             <button type="button" onClick={props.join.run}>
               Unir con «{props.join.title}»
+            </button>
+          )}
+          {props.onAdd && (
+            <button
+              type="button"
+              // tiene que caer lejos de las barras para que quepa una rola
+              disabled={head <= 0 || bounds.some((b) => Math.abs(b - head) < MIN)}
+              onClick={() => {
+                audio.current?.pause()
+                props.onAdd!(head, bounds, seconds)
+              }}
+            >
+              {head > 0 ? `+ Falta una rola: empieza en ${exact(head)}` : '+ ¿Falta una rola? Toca la onda donde empieza'}
             </button>
           )}
           {labels.length > 1 &&

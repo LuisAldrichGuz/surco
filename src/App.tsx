@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { RECOMMENDED, type Restore } from './audio/restore'
 import { sliceWav } from './audio/wav'
 import { download, extension, fileName, safeName, renderAlbum, renderTrack, type Format } from './export'
-import { mergeTracks } from './merge'
+import { insertCut, insertTrack, mergeTracks } from './merge'
 import { loadAlbum, officialTracks } from './musicbrainz'
 import { deleteAlbum, deleteTake, listAlbums, loadTake, saveAlbum, saveTake } from './store'
 import { clock, estimate, sideOf, takeSeconds, type Album, type Side, type Track } from './types'
@@ -399,6 +399,28 @@ export default function App() {
     }
   }
 
+  /** La lista de internet traía una rola menos: se agrega y se corta de la grabación que ya existe. */
+  function addMissing(side: Side, at: number, bounds: number[], seconds: number) {
+    const current = albumRef.current!
+    const cut = insertCut(bounds, at, seconds)
+    const after = cut.index > 0
+    const neighbor = side.trackIds[after ? cut.index - 1 : 0]
+    const track = { ...blankTrack(current.tracks.length + 1, current.artist), extra: true }
+    const next: Side = { ...side, trackIds: [...side.trackIds.slice(0, cut.index), track.id, ...side.trackIds.slice(cut.index)], bounds: cut.bounds, seconds }
+    edit({
+      // una toma suelta que pasa a ser grabación: así guardar no pregunta si pisarla
+      tracks: insertTrack(
+        current.tracks.map((t) => (t.take?.id === side.audioId ? { ...t, take: { ...t.take, from: side.id } } : t)),
+        neighbor,
+        after,
+        track,
+      ),
+      sides: [...(current.sides ?? []).filter((x) => x.id !== side.id), next],
+    })
+    setPanel({ type: 'side', id: side.id, focus: cut.index })
+    notify('Rola agregada. Ponle nombre en la lista, ajusta las barras y guarda')
+  }
+
   function addTrack() {
     const track = blankTrack(album!.tracks.length + 1, album!.artist)
     edit({ tracks: [...album!.tracks, track] })
@@ -482,6 +504,7 @@ export default function App() {
             onSide={() => setPanel({ type: 'side', id: source.id })}
             onRerecord={rerecord}
             join={join}
+            onAdd={(at) => addMissing(source, at, source.bounds!, source.seconds ?? source.bounds!.at(-1)!)}
             onOwn={alone ? () => setPanel({ type: 'track', id: t.id, whole: false }) : undefined}
             onSave={async ([start, end]) => {
               const wav = await loadTake(source.audioId)
@@ -514,6 +537,11 @@ export default function App() {
           onWhole={source ? () => setPanel({ type: 'track', id: t.id, whole: true }) : undefined}
           onRerecord={rerecord}
           join={join}
+          onAdd={(at, bounds, seconds) => {
+            // una sola toma con dos rolas adentro: la toma pasa a ser la grabación completa
+            const side: Side = { id: crypto.randomUUID(), audioId: take.id, trackIds: [t.id] }
+            addMissing(side, at, bounds, seconds)
+          }}
           onSave={([start, end], seconds) => {
             editTrack(t.id, { take: { ...take, trim: start < 0.05 && end > seconds - 0.05 ? undefined : { start, end } } })
             notify('Recorte guardado')
@@ -539,6 +567,7 @@ export default function App() {
       thresholdDb: options.thresholdDb,
       onClose: () => setPanel(undefined),
       onSave: (bounds) => askSaveSide(side, bounds),
+      onAdd: (at, bounds, seconds) => addMissing(side, at, bounds, seconds),
     }
   }
 

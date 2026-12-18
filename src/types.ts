@@ -23,6 +23,8 @@ export interface Track {
   artist: string
   durationMs?: number
   take?: Take
+  /** agregada a mano porque faltaba en la lista */
+  extra?: boolean
 }
 
 /** Un lado grabado de corrido; se guarda para poder volver a ajustar los cortes. */
