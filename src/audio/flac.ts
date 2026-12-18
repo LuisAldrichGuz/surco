@@ -124,7 +124,11 @@ function subframe(out: BitWriter, input: Int32Array, bps: number) {
   }
 }
 
-function frame(out: BitWriter, left: Int32Array, right: Int32Array, index: number) {
+// Cada cuadro tiene que decir su frecuencia: con "la de STREAMINFO" (0) el decodificador
+// de Apple no saca ni una muestra y en la Mac se oye pura estática.
+const RATES: Record<number, number> = { 88200: 1, 176400: 2, 192000: 3, 8000: 4, 16000: 5, 22050: 6, 24000: 7, 32000: 8, 44100: 9, 48000: 10, 96000: 11 }
+
+function frame(out: BitWriter, left: Int32Array, right: Int32Array, index: number, sampleRate: number) {
   const n = left.length
   const side = left.map((v, i) => v - right[i])
   const mid = left.map((v, i) => (v + right[i]) >> 1)
@@ -141,7 +145,8 @@ function frame(out: BitWriter, left: Int32Array, right: Int32Array, index: numbe
   const start = out.length
   out.write(0xfff8, 16)
   out.write(0b0111, 4) // tamaño de bloque al final del encabezado
-  out.write(0, 4) // frecuencia: la de STREAMINFO
+  const rate = RATES[sampleRate] ?? (sampleRate < 65536 ? 13 : 14) // 13: en Hz; 14: en decenas
+  out.write(rate, 4)
   out.write(pick.code, 4)
   out.write(0b110, 3) // 24 bits
   out.write(0, 1)
@@ -154,6 +159,8 @@ function frame(out: BitWriter, left: Int32Array, right: Int32Array, index: numbe
     for (let i = extra - 1; i >= 0; i--) out.write(0x80 | (Math.floor(index / 64 ** i) & 63), 8)
   }
   out.write(n - 1, 16)
+  if (rate === 13) out.write(sampleRate, 16)
+  if (rate === 14) out.write(sampleRate / 10, 16)
   let crc = 0
   for (const byte of out.bytes(start)) crc = CRC8[crc ^ byte]
   out.write(crc, 8)
@@ -184,13 +191,27 @@ function packed(parts: (number | Uint8Array)[], little: boolean) {
   return out
 }
 
+/** Medidas de un JPEG o PNG, leídas de su encabezado. */
+export function imageSize(data: Uint8Array) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  if (data.length > 24 && view.getUint32(0) === 0x89504e47) return { width: view.getUint32(16), height: view.getUint32(20) }
+  if (data[0] === 0xff && data[1] === 0xd8) {
+    for (let at = 2; at + 9 < data.length && data[at] === 0xff; at += 2 + view.getUint16(at + 2)) {
+      // SOF0–SOF15, menos las tablas que comparten el rango
+      const marker = data[at + 1]
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) }
+    }
+  }
+  return { width: 0, height: 0 }
+}
+
 /** @param pcm muestras de 24 bits intercaladas L, R */
 export function encodeFlac(pcm: Int32Array, sampleRate: number, tags: FlacTags = { comments: [] }) {
   const total = pcm.length / 2
   const info = new BitWriter()
   info.write(BLOCK, 16)
   info.write(BLOCK, 16)
-  info.write(0, 24) // tamaños de cuadro: desconocidos
+  info.write(0, 24) // tamaños de cuadro: se llenan al final
   info.write(0, 24)
   info.write(sampleRate, 20)
   info.write(1, 3) // 2 canales
@@ -206,8 +227,9 @@ export function encodeFlac(pcm: Int32Array, sampleRate: number, tags: FlacTags =
   ]
   if (tags.picture) {
     const { mime, data } = tags.picture
-    // 3 = portada; ancho, alto y colores en 0 = sin especificar
-    const picture = packed([3, mime.length, utf8(mime), 0, 0, 0, 0, 0, data.length, data], false)
+    // 3 = portada. Con ancho y alto reales: hay reproductores que ignoran una de 0 × 0
+    const { width, height } = imageSize(data)
+    const picture = packed([3, mime.length, utf8(mime), 0, width, height, 24, 0, data.length, data], false)
     // un bloque de metadatos no puede pasar de 16 MB
     if (picture.length < 1 << 24) blocks.push([6, picture])
   }
@@ -221,6 +243,8 @@ export function encodeFlac(pcm: Int32Array, sampleRate: number, tags: FlacTags =
     for (const byte of body) out.write(byte, 8)
   })
 
+  let smallest = 0xffffff
+  let largest = 0
   for (let at = 0, index = 0; at < total; at += BLOCK, index++) {
     const n = Math.min(BLOCK, total - at)
     const left = new Int32Array(n)
@@ -229,7 +253,15 @@ export function encodeFlac(pcm: Int32Array, sampleRate: number, tags: FlacTags =
       left[i] = pcm[(at + i) * 2]
       right[i] = pcm[(at + i) * 2 + 1]
     }
-    frame(out, left, right, index)
+    const start = out.length
+    frame(out, left, right, index, sampleRate)
+    smallest = Math.min(smallest, out.length - start)
+    largest = Math.max(largest, out.length - start)
   }
-  return out.bytes()
+  const file = out.bytes()
+  // STREAMINFO empieza en el byte 8; los tamaños de cuadro van tras los de bloque
+  if (total) {
+    for (const [at, size] of [[12, smallest], [15, largest]]) file.set([size >> 16, (size >> 8) & 255, size & 255], at)
+  }
+  return file
 }

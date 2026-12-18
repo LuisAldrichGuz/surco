@@ -5,6 +5,10 @@ export interface Take {
   peak: number
   /** lado del que salió, si salió de cortar uno */
   from?: string
+  /** qué tramo de esa grabación es: [inicio, final] en segundos */
+  cut?: [number, number]
+  /** se ajustó aparte: recortar el lado entero la pisaría */
+  custom?: boolean
   /** recorte elegido; el audio guardado queda entero */
   trim?: { start: number; end: number }
 }
@@ -28,6 +32,8 @@ export interface Side {
   trackIds: string[]
   /** inicio, cortes y final, en segundos; vacío mientras no se confirmen */
   bounds?: number[]
+  /** cuánto dura la grabación entera */
+  seconds?: number
 }
 
 export interface Album {

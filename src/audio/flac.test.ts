@@ -56,3 +56,21 @@ describe.skipIf(!has)('FLAC sin pérdida', () => {
     for (let i = 0; i < pcm.length; i++) if (raw.readIntLE(i * 3, 3) !== pcm[i]) throw new Error(`difiere en la muestra ${i}`)
   })
 })
+
+// En Mac, además, el de Apple (el de Finder, QuickTime y Música) tiene que sacar lo mismo.
+describe.skipIf(process.platform !== 'darwin')('FLAC en el decodificador de Apple', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'surco-apple-'))
+
+  it.each([44100, 48000, 96000, 37000])('a %i Hz', (rate) => {
+    const pcm = signal(9000, 'music')
+    const file = join(dir, `${rate}.flac`)
+    writeFileSync(file, encodeFlac(pcm, rate))
+    execFileSync('afconvert', ['-f', 'WAVE', '-d', 'LEI24', file, `${file}.wav`])
+    // Apple mete bloques de relleno antes de las muestras: se busca el bloque "data"
+    const wav = readFileSync(`${file}.wav`)
+    let at = 12
+    while (wav.toString('latin1', at, at + 4) !== 'data') at += 8 + wav.readUInt32LE(at + 4)
+    expect(wav.readUInt32LE(at + 4)).toBe(pcm.length * 3)
+    for (let i = 0; i < pcm.length; i++) if (wav.readIntLE(at + 8 + i * 3, 3) !== pcm[i]) throw new Error(`difiere en la muestra ${i}`)
+  })
+})

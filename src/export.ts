@@ -1,5 +1,6 @@
 import { ID3Writer } from 'browser-id3-writer'
 import { zip, type AsyncZippable } from 'fflate'
+import type { M4aTags } from './audio/alac'
 import type { EncodeJob } from './audio/encode.worker'
 import type { FlacTags } from './audio/flac'
 import { isActive, type Restore } from './audio/restore'
@@ -7,14 +8,16 @@ import type { Trim } from './audio/trim'
 import { loadTake } from './store'
 import type { Album, Track } from './types'
 
-export type Format = 'flac' | 'wav' | 'mp3'
+export type Format = 'alac' | 'flac' | 'wav' | 'mp3'
+
+export const extension = (format: Format) => (format === 'alac' ? 'm4a' : format)
 
 export const safeName = (s: string) =>
   s.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim().slice(0, 120) || 'sin título'
 
 export const fileName = (album: Album, track: Track, format: Format) => {
   const n = String(album.tracks.indexOf(track) + 1).padStart(2, '0')
-  return `${n} - ${safeName(track.title || 'Rola ' + track.position)}.${format}`
+  return `${n} - ${safeName(track.title || 'Rola ' + track.position)}.${extension(format)}`
 }
 
 function encode(job: EncodeJob): Promise<Blob> {
@@ -43,11 +46,25 @@ async function flacTags(album: Album, track: Track): Promise<FlacTags> {
       ['ORGANIZATION', album.label],
       ['TRACKNUMBER', String(album.tracks.indexOf(track) + 1)],
       ['TRACKTOTAL', String(album.tracks.length)],
+      ['MUSICBRAINZ_ALBUMID', album.releaseId ?? ''],
     ],
     picture: album.cover && {
       mime: album.cover.type || 'image/jpeg',
       data: new Uint8Array(await album.cover.arrayBuffer()),
     },
+  }
+}
+
+async function m4aTags(album: Album, track: Track): Promise<M4aTags> {
+  return {
+    title: track.title,
+    artist: track.artist || album.artist,
+    albumArtist: album.artist,
+    album: album.title,
+    year: album.year,
+    track: album.tracks.indexOf(track) + 1,
+    total: album.tracks.length,
+    cover: album.cover && new Uint8Array(await album.cover.arrayBuffer()),
   }
 }
 
@@ -77,6 +94,7 @@ export async function renderTrack(album: Album, track: Track, format: Format, re
   if (!wav) throw new Error('Esa rola no tiene grabación.')
   const trim = track.take!.trim
   if (format === 'wav') return cleaned(wav, restore, trim)
+  if (format === 'alac') return encode({ format, wav, restore, trim, m4a: await m4aTags(album, track) })
   if (format === 'flac') return encode({ format, wav, restore, trim, tags: await flacTags(album, track) })
   return tag(await encode({ format, wav, restore, trim }), album, track)
 }

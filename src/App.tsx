@@ -1,8 +1,8 @@
-import { ArrowLeft, Check, CircleAlert, CircleCheck, Clock, Disc3, Download, ImagePlus, ListChecks, ListMusic, ListX, LoaderCircle, Play, Plus, RefreshCw, Scissors, X } from 'lucide-react'
+import { ArrowLeft, Check, CircleAlert, CircleCheck, Clock, Disc3, Download, ImagePlus, ListChecks, ListMusic, ListX, LoaderCircle, Play, Plus, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RECOMMENDED, type Restore } from './audio/restore'
 import { sliceWav } from './audio/wav'
-import { download, fileName, renderAlbum, renderTrack, type Format } from './export'
+import { download, extension, fileName, safeName, renderAlbum, renderTrack, type Format } from './export'
 import { mergeTracks } from './merge'
 import { loadAlbum, officialTracks } from './musicbrainz'
 import { deleteAlbum, deleteTake, listAlbums, loadTake, saveAlbum, saveTake } from './store'
@@ -11,9 +11,12 @@ import { Deck, type Options } from './ui/Deck'
 import { Home } from './ui/Home'
 import { useAccent, useBlobUrl } from './ui/hooks'
 import { Logo } from './ui/Logo'
+import { Takes } from './ui/Takes'
 import { Sleeve } from './ui/Sleeve'
 import { Confirm, type Question } from './ui/Confirm'
-import { Editor } from './ui/Editor'
+import { suggestCuts } from './audio/trim'
+import { decodeWav } from './audio/wav'
+import { Editor, type EditorProps } from './ui/Editor'
 import { Player } from './ui/Player'
 import { IconButton } from './ui/IconButton'
 import { useRecorder, type Recording, type Target } from './useRecorder'
@@ -26,7 +29,7 @@ const savedOptions = (): Options => ({
   ...JSON.parse(localStorage.getItem('surco-options') ?? '{}'),
 })
 
-type Panel = { type: 'track'; id: string } | { type: 'side'; id: string } | { type: 'album' }
+type Panel = { type: 'track'; id: string; whole?: boolean } | { type: 'side'; id: string } | { type: 'album' }
 
 const sideName = (position: string) => (sideOf(position) ? `Lado ${sideOf(position)}` : 'Disco')
 
@@ -40,7 +43,7 @@ export default function App() {
   const [library, setLibrary] = useState<Album[]>([])
   const [options, setOptions] = useState(savedOptions)
   const [restore, setRestore] = useState(savedRestore)
-  const [format, setFormat] = useState<Format>('flac')
+  const [format, setFormat] = useState<Format>(() => (/Mac|iPhone|iPad/.test(navigator.userAgent) ? 'alac' : 'flac'))
   const [busy, setBusy] = useState('')
   const [panel, setPanel] = useState<Panel>()
   const [sounding, setSounding] = useState<{ id: string; playing: boolean }>()
@@ -49,6 +52,8 @@ export default function App() {
   const [picked, setPicked] = useState<string[]>([])
   const [sideRecording, setSideRecording] = useState<string[]>()
   const sideRef = useRef<string[]>(undefined)
+  /** el lado que toca después de voltear el disco */
+  const flipRef = useRef('')
   /** aviso breve de que algo sí pasó */
   const [toast, setToast] = useState<{ text: string; key: number; bad?: boolean }>()
   const notify = useCallback((text: string, bad?: boolean) => setToast({ text, bad, key: Date.now() }), [])
@@ -94,15 +99,16 @@ export default function App() {
     if (!current) return
 
     if (ids) {
-      const side: Side = { id: crypto.randomUUID(), audioId: crypto.randomUUID(), trackIds: ids }
+      const side: Side = { id: crypto.randomUUID(), audioId: crypto.randomUUID(), trackIds: ids, seconds: rec.seconds }
       saveTake(side.audioId, rec.wav)
-        .then(() => {
-          const sides = albumRef.current!.sides ?? []
-          const replaced = sides.filter((x) => x.trackIds.some((id) => ids.includes(id)))
-          edit({ sides: [...sides.filter((x) => !replaced.includes(x)), side] })
-          release(replaced.map((x) => x.audioId))
-          setPanel({ type: 'side', id: side.id })
-          notify('Lado grabado. Revisa los cortes')
+        .then(async () => {
+          // si ya cerraste el disco, la grabación se guarda igual
+          if (albumRef.current?.id !== current.id) {
+            return saveAlbum({ ...current, sides: [...(current.sides ?? []), side], updatedAt: Date.now() })
+          }
+          // las grabaciones de corrido anteriores se quedan: solo tú las borras
+          edit({ sides: [...(albumRef.current.sides ?? []), side] })
+          await cutAlone(side, rec)
         })
         .catch(noSpace(rec.wav, 'lado - respaldo.wav'))
       return
@@ -122,22 +128,43 @@ export default function App() {
       .catch(noSpace(rec.wav, `${track.position} - respaldo.wav`))
   }
 
+  /** Separa las rolas solita al terminar; el editor queda abierto para corregir. */
+  async function cutAlone(side: Side, rec: Recording) {
+    const tracks = side.trackIds.map((id) => albumRef.current!.tracks.find((t) => t.id === id))
+    const durations = tracks.map((t) => (t?.durationMs ?? 0) / 1000)
+    const expected = durations.reduce((a, b) => a + b, 0)
+    // si paraste mucho antes de tiempo no se adivina: se cortaría mal
+    const complete = !durations.every(Boolean) || rec.seconds >= expected * 0.85
+    if (complete) {
+      const { pcm, sampleRate } = decodeWav(await rec.wav.arrayBuffer())
+      await saveSide(side, suggestCuts(pcm, sampleRate, side.trackIds.length, options.thresholdDb, durations))
+    }
+    setPanel({ type: 'side', id: side.id })
+    const flip = flipRef.current
+    flipRef.current = ''
+    notify(!complete ? 'Quedó más corta de lo esperado: revisa los cortes y guarda' : flip ? `Listo. Voltea el disco: el lado ${flip} ya está marcado` : 'Rolas separadas. Ajusta los cortes si hace falta')
+  }
+
   const recorder = useRecorder(onTake, restore)
   const { status, input } = recorder
   const recording = status.phase !== 'idle'
   const active = album?.tracks.find((t) => t.id === status.trackId)
 
   /** Una rola marcada se graba sola; varias, de corrido y se cortan al final. */
-  function start() {
-    const tracks = albumRef.current!.tracks.filter((t) => picked.includes(t.id))
+  function start(only?: string) {
+    let tracks = albumRef.current!.tracks.filter((t) => (only ? t.id === only : picked.includes(t.id)))
     if (!tracks.length) return notify('Primero selecciona la rola o las rolas que vas a grabar', true)
     if (!input) return notify('Primero conecta la tornamesa', true)
+    // un lado a la vez: lo de los otros lados se queda marcado para después de voltear
+    const later = tracks.filter((t) => sideOf(t.position) !== sideOf(tracks[0].position))
+    tracks = tracks.filter((t) => !later.includes(t))
+    flipRef.current = later.length ? sideOf(later[0].position) : ''
     const ids = tracks.map((t) => t.id)
     const several = ids.length > 1
     const known = several && tracks.every((t) => t.durationMs)
     sideRef.current = several ? ids : undefined
     setSideRecording(several ? ids : undefined)
-    setPicked([])
+    if (!only) setPicked(later.map((t) => t.id))
     setPanel(undefined)
     setError('')
     notify(options.waitForSound ? 'Listo: baja la aguja' : 'Grabando')
@@ -162,18 +189,18 @@ export default function App() {
       title: done.length === 1 ? `¿Grabar encima de "${done[0].title || done[0].position}"?` : `¿Grabar encima de ${done.length} rolas?`,
       text: 'La grabación actual se reemplaza cuando guardes la nueva. No se puede recuperar.',
       action: 'Grabar encima',
-      run: start,
+      run: () => start(),
     })
   }
 
   /** Corta el lado en sus rolas. */
   function askSaveSide(side: Side, bounds: number[]) {
     // solo pregunta si va a pisar grabaciones que no salieron de este mismo lado
-    const others = albumRef.current!.tracks.filter((t) => side.trackIds.includes(t.id) && t.take && t.take.from !== side.id)
+    const others = albumRef.current!.tracks.filter((t) => side.trackIds.includes(t.id) && t.take && (t.take.from !== side.id || t.take.custom))
     if (!others.length) return saveSide(side, bounds)
     setQuestion({
-      title: `¿Reemplazar ${others.length === 1 ? '1 grabación' : `${others.length} grabaciones`}?`,
-      text: 'Estos cortes pisan grabaciones hechas después. No se puede recuperar.',
+      title: `¿Reemplazar ${others.length === 1 ? '1 rola' : `${others.length} rolas`}?`,
+      text: 'Estos cortes pisan rolas que regrabaste o ajustaste aparte.',
       action: 'Reemplazar',
       run: () => void saveSide(side, bounds),
     })
@@ -185,7 +212,7 @@ export default function App() {
     try {
       const takes = new Map<string, Track['take']>()
       for (const [i, id] of side.trackIds.entries()) {
-        const take = { id: crypto.randomUUID(), seconds: bounds[i + 1] - bounds[i], peak: 0, from: side.id }
+        const take = { id: crypto.randomUUID(), seconds: bounds[i + 1] - bounds[i], peak: 0, from: side.id, cut: [bounds[i], bounds[i + 1]] as [number, number] }
         await saveTake(take.id, await sliceWav(wav, bounds[i], bounds[i + 1]))
         takes.set(id, take)
       }
@@ -337,7 +364,7 @@ export default function App() {
   }
 
   async function exportOne(t: Track) {
-    setBusy(`Preparando ${format.toUpperCase()}…`)
+    setBusy(`Preparando ${extension(format).toUpperCase()}…`)
     try {
       download(await renderTrack(albumRef.current!, t, format, restore), fileName(albumRef.current!, t, format))
       notify('Descarga lista')
@@ -375,10 +402,63 @@ export default function App() {
       const t = album.tracks.find((x) => x.id === panel.id)
       if (!t?.take) return undefined
       const take = t.take
+      const title = `${t.position} · ${t.title || 'sin título'}`
+      const rerecord = () =>
+        setQuestion({
+          title: `¿Grabar de nuevo solo "${t.title || t.position}"?`,
+          text: 'Las demás rolas no se tocan. Baja la aguja donde empieza y detén al terminar.',
+          action: 'Grabar solo esta',
+          run: () => start(t.id),
+        })
+      // la grabación de corrido de donde salió (o la última que la incluye)
+      const holds = album.sides?.filter((x) => x.trackIds.includes(t.id)) ?? []
+      const source = holds.find((x) => x.id === take.from) ?? holds.at(-1)
+      // recortar siempre abre la grabación completa, aunque luego la hayas regrabado suelta
+      const whole = panel.whole ?? true
+      const alone = !!source && take.from !== source.id
+      // si a la grabación le faltan los cortes, se ponen ahí mismo
+      if (source && whole && !source.bounds) {
+        return <Editor key={source.audioId} {...sideEditor(source)} />
+      }
+      if (source && whole) {
+        const i = source.trackIds.indexOf(t.id)
+        const [a, b] = !alone && take.cut ? take.cut : [source.bounds![i], source.bounds![i + 1]]
+        const trim = alone ? undefined : take.trim
+        return (
+          <Editor
+            key={`${take.id}-whole`}
+            title={`${title} · ${alone ? 'guardar cambia tu regrabación por este tramo' : 'mueve sus dos barras'}`}
+            audioId={source.audioId}
+            labels={[t.title]}
+            bounds={trim ? [a + trim.start, a + trim.end] : [a, b]}
+            marks={source.bounds!.filter((m) => Math.abs(m - a) > 0.5 && Math.abs(m - b) > 0.5)}
+            whole
+            thresholdDb={options.thresholdDb}
+            onClose={close}
+            onSide={() => setPanel({ type: 'side', id: source.id })}
+            onRerecord={rerecord}
+            onOwn={alone ? () => setPanel({ type: 'track', id: t.id, whole: false }) : undefined}
+            onSave={async ([start, end]) => {
+              const wav = await loadTake(source.audioId)
+              if (!wav) return
+              try {
+                const next = { id: crypto.randomUUID(), seconds: end - start, peak: 0, from: source.id, cut: [start, end] as [number, number], custom: true }
+                await saveTake(next.id, await sliceWav(wav, start, end))
+                editTrack(t.id, { take: next })
+                release([take.id])
+                notify('Rola guardada. Las demás quedan igual')
+                close()
+              } catch {
+                setError('No hubo espacio para guardar la rola.')
+              }
+            }}
+          />
+        )
+      }
       return (
         <Editor
           key={take.id}
-          title={`${t.position} · ${t.title || 'sin título'}`}
+          title={!source && take.from ? `${title} · su grabación completa ya no existe` : title}
           audioId={take.id}
           labels={[t.title]}
           bounds={take.trim ? [take.trim.start, take.trim.end] : [0, take.seconds]}
@@ -386,7 +466,8 @@ export default function App() {
           restore={restore}
           autoPlay
           onClose={close}
-          onSide={album.sides?.some((x) => x.id === take.from) ? () => setPanel({ type: 'side', id: take.from! }) : undefined}
+          onWhole={source ? () => setPanel({ type: 'track', id: t.id, whole: true }) : undefined}
+          onRerecord={rerecord}
           onSave={([start, end], seconds) => {
             editTrack(t.id, { take: { ...take, trim: start < 0.05 && end > seconds - 0.05 ? undefined : { start, end } } })
             notify('Recorte guardado')
@@ -396,23 +477,23 @@ export default function App() {
       )
     }
     const side = album.sides?.find((x) => x.id === panel.id)
-    if (!side) return undefined
+    return side ? <Editor key={`${side.audioId}-${side.trackIds.join()}`} {...sideEditor(side)} /> : undefined
+  }
+
+  function sideEditor(side: Side): EditorProps {
     const tracks = side.trackIds.map(
-      (id) => album.tracks.find((t) => t.id === id) ?? album.removed?.find((t) => t.id === id) ?? blankTrack(0),
+      (id) => album!.tracks.find((t) => t.id === id) ?? album!.removed?.find((t) => t.id === id) ?? blankTrack(0),
     )
-    return (
-      <Editor
-        key={side.audioId}
-        title={`${sideName(tracks[0].position)} · arrastra las barras a donde empieza cada rola`}
-        audioId={side.audioId}
-        labels={tracks.map((t) => `${t.position} ${t.title}`)}
-        bounds={side.bounds}
-        durations={tracks.map((t) => (t.durationMs ?? 0) / 1000)}
-        thresholdDb={options.thresholdDb}
-        onClose={close}
-        onSave={(bounds) => askSaveSide(side, bounds)}
-      />
-    )
+    return {
+      title: `${sideName(tracks[0].position)} · arrastra las barras a donde empieza cada rola`,
+      audioId: side.audioId,
+      labels: tracks.map((t) => `${t.position} ${t.title}`),
+      bounds: side.bounds,
+      durations: tracks.map((t) => (t.durationMs ?? 0) / 1000),
+      thresholdDb: options.thresholdDb,
+      onClose: () => setPanel(undefined),
+      onSave: (bounds) => askSaveSide(side, bounds),
+    }
   }
 
   const pickable = !recording
@@ -488,6 +569,7 @@ export default function App() {
                   {recorded} de {album.tracks.length} grabadas
                 </h2>
                 <select value={format} onChange={(e) => setFormat(e.target.value as Format)} aria-label="Formato">
+                  <option value="alac">Apple Lossless · .m4a</option>
                   <option value="flac">FLAC · sin pérdida</option>
                   <option value="wav">WAV · 24 bits</option>
                   <option value="mp3">MP3 · 320 kbps</option>
@@ -502,7 +584,6 @@ export default function App() {
                 {album.tracks.map((t, i) => {
                   const side = sideOf(t.position)
                   const header = side && side !== sideOf(album.tracks[i - 1]?.position ?? '')
-                  const cuts = album.sides?.filter((x) => !x.bounds && x.trackIds.find((id) => album.tracks.some((y) => y.id === id)) === t.id) ?? []
                   return (
                     <li key={t.id}>
                       {header && (
@@ -516,13 +597,6 @@ export default function App() {
                           Rolas <SelectAll ids={album.tracks.map((x) => x.id)} picked={picked} onPick={mark} />
                         </h3>
                       )}
-                      {cuts.map((x) => (
-                        <span key={x.id} className="tip side-cut" data-tip="Falta cortar este lado en rolas">
-                          <button type="button" className="icon on" aria-label="Cortar el lado grabado" disabled={recording} onClick={() => setPanel({ type: 'side', id: x.id })}>
-                            <Scissors size={17} />
-                          </button>
-                        </span>
-                      ))}
                       <div
                         className={`track ${picked.includes(t.id) ? 'active' : ''} ${t.take ? 'done' : ''} ${live(t.id)?.state ?? (sounding?.id === t.id ? 'rolling' : '')}`}
                         style={{ '--progress': `${(live(t.id)?.fraction ?? 0) * 100}%` } as React.CSSProperties}
@@ -547,7 +621,7 @@ export default function App() {
                           {!recording && t.take && (
                             <>
                               <IconButton icon={Play} tip="Escuchar y recortar" onClick={() => setPanel({ type: 'track', id: t.id })} />
-                              <IconButton icon={Download} tip={`Descargar ${format.toUpperCase()}`} disabled={!!busy} onClick={() => exportOne(t)} />
+                              <IconButton icon={Download} tip={`Descargar ${extension(format).toUpperCase()}`} disabled={!!busy} onClick={() => exportOne(t)} />
                             </>
                           )}
                           {!recording && (
@@ -560,6 +634,36 @@ export default function App() {
                 })}
               </ol>
               <IconButton icon={Plus} tip="Agregar rola" disabled={recording} onClick={addTrack} />
+              <Takes
+                sides={album.sides ?? []}
+                tracks={[...album.tracks, ...(album.removed ?? [])]}
+                picked={picked.length}
+                disabled={recording}
+                onCut={(side) => setPanel({ type: 'side', id: side.id })}
+                onUsePicked={(side) => {
+                  const ids = album.tracks.filter((t) => picked.includes(t.id)).map((t) => t.id)
+                  edit({ sides: album.sides!.map((x) => (x.id === side.id ? { ...x, trackIds: ids, bounds: undefined, seconds: x.seconds ?? x.bounds?.at(-1) } : x)) })
+                  setPicked([])
+                  setPanel({ type: 'side', id: side.id })
+                }}
+                onDownload={async (side, name) => {
+                  const wav = await loadTake(side.audioId)
+                  if (wav) download(wav, `${safeName(`${album.title} - ${name}`)}.wav`)
+                  else notify('No encontré este audio', true)
+                }}
+                onDelete={(side, name) =>
+                  setQuestion({
+                    title: `¿Borrar "${name}"?`,
+                    text: 'Las rolas ya cortadas se quedan, pero no podrás volver a cortarlas desde aquí. No se puede recuperar.',
+                    action: 'Borrar grabación',
+                    run: () => {
+                      edit({ sides: albumRef.current!.sides!.filter((x) => x.id !== side.id) })
+                      release([side.audioId])
+                      setPanel(undefined)
+                    },
+                  })
+                }
+              />
               <p className="hint">Barra espaciadora: grabar / detener.</p>
             </section>
           </main>

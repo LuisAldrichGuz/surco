@@ -1,4 +1,4 @@
-import { Check, Ear, Layers, LoaderCircle, Pause, Play, Wand2, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Check, Ear, GalleryHorizontal, Layers, Mic, LoaderCircle, Pause, Play, Wand2, Scissors, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Restore } from '../audio/restore'
 import { peaks, suggestCuts } from '../audio/trim'
@@ -25,9 +25,17 @@ export interface EditorProps {
   onClose(): void
   /** volver a los cortes del lado del que salió esta rola */
   onSide?(): void
+  /** dónde empiezan las demás rolas de la grabación, solo como referencia */
+  marks?: number[]
+  /** la onda es la grabación entera y se elige el tramo de una rola */
+  whole?: boolean
+  /** pasar de la toma suelta a la grabación entera */
+  onWhole?(): void
+  /** y de regreso */
+  onOwn?(): void
+  onRerecord?(): void
 }
 
-const BARS = 300
 const CLOSEST = 2 // segundos visibles con el zoom al máximo
 const MIN = 0.5
 const exact = (s: number) => `${clock(Math.floor(s))}.${Math.floor((s % 1) * 10)}`
@@ -49,6 +57,8 @@ export function Editor(props: EditorProps) {
   const stopAt = useRef(Infinity)
   const timeline = useRef<HTMLDivElement>(null)
   const autoPlay = useRef(props.autoPlay)
+  /** una barrita cada ~4 px, según el ancho de la pantalla */
+  const [count, setCount] = useState(300)
   const url = useBlobUrl(sound)
 
   const suggest = (pcm: Int32Array, rate: number) => suggestCuts(pcm, rate, labels.length, thresholdDb, props.durations)
@@ -144,11 +154,19 @@ export function Editor(props: EditorProps) {
     if (playing && (head < from || head > from + span)) setView((v) => ({ ...v, from: Math.max(0, Math.min(head, total - span)) }))
   }, [head, playing])
 
+  useEffect(() => {
+    const el = timeline.current
+    if (!el) return
+    const watch = new ResizeObserver(([entry]) => setCount(Math.max(80, Math.min(500, Math.round(entry.contentRect.width / 4)))))
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [ready])
+
   const bars = useMemo(() => {
     if (!wave) return new Float32Array()
     const at = (s: number) => Math.round(s * wave.rate) * 2
-    return peaks(wave.pcm.subarray(at(from), at(from + span)), BARS)
-  }, [wave, from, span])
+    return peaks(wave.pcm.subarray(at(from), at(from + span)), count)
+  }, [wave, from, span, count])
 
   if (failed || !wave || !bounds.length) {
     return (
@@ -193,12 +211,16 @@ export function Editor(props: EditorProps) {
         <IconButton icon={X} end tip="Cerrar y volver a grabar" onClick={onClose} />
       </div>
 
-      <div className="timeline" ref={timeline} onPointerDown={(e) => play(timeAt(e.clientX), last)}>
+      <div className="timeline" ref={timeline} onPointerDown={(e) => {
+        const t = timeAt(e.clientX)
+        play(t, t < last ? last : seconds)
+      }}>
         {Array.from(bars, (p, i) => {
-          const t = from + ((i + 0.5) / BARS) * span
+          const t = from + ((i + 0.5) / count) * span
           const segment = bounds.findIndex((b) => b > t) - 1
           return <i key={i} className={segment >= 0 ? (segment % 2 ? 'in odd' : 'in') : ''} style={{ height: `${Math.max(4, Math.sqrt(p) * 100)}%` }} />
         })}
+        {props.marks?.filter(visible).map((t) => <div key={t} className="mark" style={{ left: percent(t) }} />)}
         {visible(head) && <div className="playhead" style={{ left: percent(head) }} />}
         {bounds.map((t, i) => (
           <div
@@ -245,10 +267,13 @@ export function Editor(props: EditorProps) {
         <div className="group">
           <IconButton icon={playing ? Pause : Play} on tip={playing ? 'Pausa (espacio)' : 'Escuchar (espacio)'} disabled={!url} onClick={toggle} />
           <IconButton icon={Ear} tip="Oír 3 s alrededor de la barra elegida" disabled={!url} onClick={() => play(Math.max(0, bounds[active] - (active ? 3 : 0)), Math.min(seconds, bounds[active] + (active === bounds.length - 1 ? 0 : 3)))} />
-          <IconButton icon={Wand2} tip={labels.length > 1 ? 'Volver a detectar los cortes' : 'Quitar silencios'} onClick={() => setBounds(suggest(wave.pcm, wave.rate))} />
+          {!props.whole && <IconButton icon={Wand2} tip={labels.length > 1 ? 'Volver a detectar los cortes' : 'Quitar silencios'} onClick={() => setBounds(suggest(wave.pcm, wave.rate))} />}
           <IconButton icon={ZoomOut} tip="Alejar" disabled={view.zoom <= 1} onClick={() => zoomButton(0.5)} />
           <IconButton icon={ZoomIn} tip="Acercar a la barra elegida (o con la rueda)" disabled={span <= CLOSEST} onClick={() => zoomButton(2)} />
           {props.onSide && <IconButton icon={Layers} tip="Volver a los cortes del lado completo" onClick={props.onSide} />}
+          {props.onOwn && <IconButton icon={Scissors} tip="Recortar solo la toma que grabaste aparte" onClick={props.onOwn} />}
+          {props.onWhole && <IconButton icon={GalleryHorizontal} tip="Ver la grabación completa" onClick={props.onWhole} />}
+          {props.onRerecord && <IconButton icon={Mic} tip="Volver a grabar solo esta rola" onClick={props.onRerecord} />}
         </div>
         <div className="segments-list">
           {labels.length > 1 &&

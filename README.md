@@ -19,8 +19,9 @@ Las animaciones usan audio simulado.
 
 - Búsqueda por nombre o código de barras ([MusicBrainz](https://musicbrainz.org) + [Cover Art Archive](https://coverartarchive.org))
 - Captura sin filtros de llamada (sin cancelación de eco, supresión de ruido ni ganancia automática)
-- FLAC y WAV en 24 bits, o MP3 a 320 kbps
-- Marcas las rolas en la lista: una se graba sola; varias se graban de corrido y ajustas los cortes propuestos al final
+- Apple Lossless (.m4a), FLAC y WAV en 24 bits, o MP3 a 320 kbps, con portada y etiquetas
+- Marcas las rolas en la lista: una se graba sola; varias se graban de corrido, un lado a la vez, y se separan solas
+- La grabación de corrido se conserva: al recortar una rola ves la grabación completa y puedes recuperar lo que le falte
 - Reproductor y recorte no destructivo en la barra inferior, con zoom hasta 2 segundos
 - Escucha en vivo, con onda en pantalla y selector de salida (Chrome)
 - Limpieza no destructiva: anti-retumbe, clics, zumbido de 60 Hz y estática (con huella del surco vacío, 6 a 12 dB y solo en agudos). La toma original queda intacta

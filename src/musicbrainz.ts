@@ -80,7 +80,7 @@ async function fetchCover(releaseId: string, groupId?: string): Promise<Blob | u
   const urls = [`release/${releaseId}`, ...(groupId ? [`release-group/${groupId}`] : [])]
   for (const path of urls) {
     try {
-      const res = await fetch(`https://coverartarchive.org/${path}/front-500`)
+      const res = await fetch(`https://coverartarchive.org/${path}/front-1200`)
       if (res.ok) return await res.blob()
     } catch {
       // sin portada en esta fuente

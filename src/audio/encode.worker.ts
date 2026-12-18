@@ -1,15 +1,17 @@
 import { Mp3Encoder } from '@breezystack/lamejs'
+import { encodeAlac, type M4aTags } from './alac'
 import { encodeFlac, type FlacTags } from './flac'
 import { restore, type Restore } from './restore'
 import { trimPcm, type Trim } from './trim'
 import { decodeWav, encodeWav } from './wav'
 
 export interface EncodeJob {
-  format: 'flac' | 'wav' | 'mp3'
+  format: 'alac' | 'flac' | 'wav' | 'mp3'
   restore: Restore
   trim?: Trim
   wav: Blob
   tags?: FlacTags
+  m4a?: M4aTags
 }
 
 self.onmessage = async (e: MessageEvent<EncodeJob>) => {
@@ -19,6 +21,11 @@ self.onmessage = async (e: MessageEvent<EncodeJob>) => {
   const pcm = trimPcm(restore(decoded.pcm, sampleRate, e.data.restore), sampleRate, e.data.trim)
   if (e.data.format === 'wav') {
     self.postMessage(encodeWav([pcm], sampleRate))
+    return
+  }
+  if (e.data.format === 'alac') {
+    const m4a = encodeAlac(pcm, sampleRate, e.data.m4a)
+    self.postMessage(new Blob([m4a as Uint8Array<ArrayBuffer>], { type: 'audio/mp4' }))
     return
   }
   if (e.data.format === 'flac') {
