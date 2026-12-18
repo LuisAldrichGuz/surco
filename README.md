@@ -13,6 +13,8 @@ en FLAC con portada y etiquetas. Sin servidor: el audio nunca sale de tu computa
 
 Las animaciones usan audio simulado.
 
+![Reproducir el disco](docs/reproducir.gif)
+
 ## Qué hace
 
 - Búsqueda por nombre o código de barras ([MusicBrainz](https://musicbrainz.org) + [Cover Art Archive](https://coverartarchive.org))
@@ -22,6 +24,7 @@ Las animaciones usan audio simulado.
 - Reproductor y recorte no destructivo en la barra inferior, con zoom hasta 2 segundos
 - Escucha en vivo, con onda en pantalla y selector de salida (Chrome)
 - Limpieza no destructiva: anti-retumbe, clics, zumbido de 60 Hz y estática (con huella del surco vacío, 6 a 12 dB y solo en agudos). La toma original queda intacta
+- **Reproducir disco:** escuchas tus rolas grabadas en orden. Solo suena lo que grabaste en Surco: no importa archivos de audio
 - Portadas en 3D y vinilo girando a 33⅓
 - La colección se guarda en el navegador (IndexedDB)
 

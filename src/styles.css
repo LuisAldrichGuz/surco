@@ -141,6 +141,8 @@ input[type='checkbox'], input[type='range'] { accent-color: var(--accent); }
 /* ---- reproductor, recorte y selector (dentro de la barra) ---- */
 .deck.open { display: block; }
 .editor { font-size: 13px; color: var(--dim); }
+.player-foot { display: flex; gap: 8px; align-items: center; }
+.player-foot input { flex: 1; min-width: 0; }
 .editor-head { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
 .editor-head strong { color: var(--text); font-size: 15px; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .editor-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-top: 12px; }

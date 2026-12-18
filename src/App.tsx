@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, CircleAlert, CircleCheck, Clock, Disc3, Download, ImagePlus, ListChecks, ListX, LoaderCircle, Play, Plus, RefreshCw, Scissors, X } from 'lucide-react'
+import { ArrowLeft, Check, CircleAlert, CircleCheck, Clock, Disc3, Download, ImagePlus, ListChecks, ListMusic, ListX, LoaderCircle, Play, Plus, RefreshCw, Scissors, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RECOMMENDED, type Restore } from './audio/restore'
 import { sliceWav } from './audio/wav'
@@ -14,6 +14,7 @@ import { Logo } from './ui/Logo'
 import { Sleeve } from './ui/Sleeve'
 import { Confirm, type Question } from './ui/Confirm'
 import { Editor } from './ui/Editor'
+import { Player } from './ui/Player'
 import { IconButton } from './ui/IconButton'
 import { useRecorder, type Recording, type Target } from './useRecorder'
 
@@ -25,7 +26,7 @@ const savedOptions = (): Options => ({
   ...JSON.parse(localStorage.getItem('surco-options') ?? '{}'),
 })
 
-type Panel = { type: 'track'; id: string } | { type: 'side'; id: string }
+type Panel = { type: 'track'; id: string } | { type: 'side'; id: string } | { type: 'album' }
 
 const sideName = (position: string) => (sideOf(position) ? `Lado ${sideOf(position)}` : 'Disco')
 
@@ -42,6 +43,7 @@ export default function App() {
   const [format, setFormat] = useState<Format>('flac')
   const [busy, setBusy] = useState('')
   const [panel, setPanel] = useState<Panel>()
+  const [sounding, setSounding] = useState<{ id: string; playing: boolean }>()
   const [question, setQuestion] = useState<Question>()
   const [syncing, setSyncing] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
@@ -364,6 +366,11 @@ export default function App() {
   function renderPanel() {
     if (!album || !panel || recording) return undefined
     const close = () => setPanel(undefined)
+    if (panel.type === 'album') {
+      const done = album.tracks.filter((t) => t.take)
+      if (!done.length) return undefined
+      return <Player key={album.id} tracks={done} restore={restore} onClose={close} onState={(id, playing) => setSounding(id ? { id, playing } : undefined)} />
+    }
     if (panel.type === 'track') {
       const t = album.tracks.find((x) => x.id === panel.id)
       if (!t?.take) return undefined
@@ -460,7 +467,7 @@ export default function App() {
         <>
           <main className="album">
             <aside>
-              <Sleeve cover={album.cover} title={album.title} artist={album.artist} out={!!input} spinning={status.phase === 'recording'} />
+              <Sleeve cover={album.cover} title={album.title} artist={album.artist} out={!!input || !!sounding} spinning={status.phase === 'recording' || !!sounding?.playing} />
               <input className="title" value={album.title} placeholder="Nombre del álbum" onChange={(e) => edit({ title: e.target.value })} />
               <input className="artist" value={album.artist} placeholder="Artista" onChange={(e) => edit({ artist: e.target.value })} />
               <div className="meta">
@@ -486,6 +493,7 @@ export default function App() {
                   <option value="mp3">MP3 · 320 kbps</option>
                 </select>
                 {busy && <small className="live">{busy}</small>}
+                <IconButton icon={ListMusic} disabled={!recorded || recording} tip="Reproducir disco" onClick={() => setPanel({ type: 'album' })} />
                 <IconButton icon={RefreshCw} spin={syncing} disabled={syncing || recording} tip="Sincronizar rolas del álbum" onClick={sync} />
                 <IconButton icon={busy ? LoaderCircle : Download} spin={!!busy} on={recorded > 0} end disabled={!recorded || !!busy || recording} tip="Descargar álbum (ZIP)" onClick={exportAll} />
               </div>
@@ -516,7 +524,7 @@ export default function App() {
                         </span>
                       ))}
                       <div
-                        className={`track ${picked.includes(t.id) ? 'active' : ''} ${t.take ? 'done' : ''} ${live(t.id)?.state ?? ''}`}
+                        className={`track ${picked.includes(t.id) ? 'active' : ''} ${t.take ? 'done' : ''} ${live(t.id)?.state ?? (sounding?.id === t.id ? 'rolling' : '')}`}
                         style={{ '--progress': `${(live(t.id)?.fraction ?? 0) * 100}%` } as React.CSSProperties}
                         onClick={(e) => {
                           if (recording || (e.target as HTMLElement).closest('input,label,button')) return
