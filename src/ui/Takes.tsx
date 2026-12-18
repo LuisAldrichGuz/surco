@@ -1,4 +1,4 @@
-import { Download, ListRestart, Scissors, Trash2 } from 'lucide-react'
+import { Combine, Download, ListRestart, Scissors, Trash2 } from 'lucide-react'
 import { clock, sideOf, type Side, type Track } from '../types'
 import { IconButton } from './IconButton'
 
@@ -7,6 +7,9 @@ interface Props {
   /** todas, también las quitadas del álbum: una grabación puede incluirlas */
   tracks: Track[]
   picked: number
+  /** cuántas de las marcadas ya tienen audio */
+  joinable: number
+  onJoin(): void
   disabled: boolean
   onCut(side: Side): void
   onUsePicked(side: Side): void
@@ -15,11 +18,14 @@ interface Props {
 }
 
 /** Las grabaciones de corrido, enteras: de aquí se vuelve a cortar cuantas veces haga falta. */
-export function Takes({ sides, tracks, picked, disabled, onCut, onUsePicked, onDownload, onDelete }: Props) {
-  if (!sides.length) return null
+export function Takes({ sides, tracks, picked, joinable, onJoin, disabled, onCut, onUsePicked, onDownload, onDelete }: Props) {
+  if (!sides.length && joinable < 2) return null
   return (
     <div className="takes">
-      <h3>Grabaciones de corrido</h3>
+      <h3>
+        Grabaciones de corrido
+        {joinable > 1 && <IconButton icon={Combine} tip={`Unir las ${joinable} marcadas en una grabación para mover sus cortes`} disabled={disabled} onClick={onJoin} />}
+      </h3>
       {sides.map((side, i) => {
         const inside = side.trackIds.flatMap((id) => tracks.find((t) => t.id === id) ?? [])
         const letters = [...new Set(inside.map((t) => sideOf(t.position)).filter(Boolean))]

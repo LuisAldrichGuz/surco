@@ -15,7 +15,7 @@ import { Takes } from './ui/Takes'
 import { Sleeve } from './ui/Sleeve'
 import { Confirm, type Question } from './ui/Confirm'
 import { suggestCuts } from './audio/trim'
-import { decodeWav } from './audio/wav'
+import { decodeWav, joinWavs } from './audio/wav'
 import { Editor, type EditorProps } from './ui/Editor'
 import { Player } from './ui/Player'
 import { IconButton } from './ui/IconButton'
@@ -29,7 +29,7 @@ const savedOptions = (): Options => ({
   ...JSON.parse(localStorage.getItem('surco-options') ?? '{}'),
 })
 
-type Panel = { type: 'track'; id: string; whole?: boolean } | { type: 'side'; id: string } | { type: 'album' }
+type Panel = { type: 'track'; id: string; whole?: boolean } | { type: 'side'; id: string; focus?: number } | { type: 'album' }
 
 const sideName = (position: string) => (sideOf(position) ? `Lado ${sideOf(position)}` : 'Disco')
 
@@ -230,6 +230,47 @@ export default function App() {
     }
   }
 
+  /** Vuelve a pegar rolas en una sola grabación para mover sus uniones a mano. */
+  async function rebuild(ids: string[], focusId?: string) {
+    const albumId = albumRef.current!.id
+    const tracks = albumRef.current!.tracks.filter((t) => ids.includes(t.id) && t.take)
+    setBusy('Armando la grabación completa…')
+    try {
+      const wavs = await Promise.all(tracks.map((t) => loadTake(t.take!.id)))
+      if (wavs.some((w) => !w)) throw new Error('Falta el audio de una de esas rolas')
+      const { wav, marks } = await joinWavs(wavs as Blob[])
+      const side: Side = { id: crypto.randomUUID(), audioId: crypto.randomUUID(), trackIds: tracks.map((t) => t.id), bounds: marks, seconds: marks.at(-1) }
+      await saveTake(side.audioId, wav)
+      if (albumRef.current?.id !== albumId) return
+      // las tomas no cambian: solo se anota qué tramo de la grabación es cada una
+      edit({
+        sides: [...(albumRef.current.sides ?? []), side],
+        tracks: albumRef.current.tracks.map((t) => {
+          const i = side.trackIds.indexOf(t.id)
+          return i < 0 ? t : { ...t, take: { ...t.take!, from: side.id, cut: [marks[i], marks[i + 1]] as [number, number], custom: false } }
+        }),
+      })
+      setPicked([])
+      const at = side.trackIds.indexOf(focusId ?? '')
+      setPanel({ type: 'side', id: side.id, focus: at < 0 ? 0 : Math.min(at + 1, tracks.length - 1) })
+      notify('Grabación armada. Mueve la barra entre dos rolas y guarda')
+    } catch (e) {
+      notify((e as Error).message || 'No hubo espacio para armar la grabación', true)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  /** Si la grabación de la que salió esta rola ya no está, se rearma con sus compañeras. */
+  function openTrack(t: Track) {
+    const current = albumRef.current!
+    const from = t.take?.from
+    const lost = from && !current.sides?.some((x) => x.trackIds.includes(t.id))
+    const mates = lost ? current.tracks.filter((x) => x.take?.from === from) : []
+    if (mates.length > 1) return void rebuild(mates.map((x) => x.id), t.id)
+    setPanel({ type: 'track', id: t.id })
+  }
+
   const toggleRef = useRef(toggle)
   toggleRef.current = toggle
   useEffect(() => {
@@ -410,6 +451,9 @@ export default function App() {
           action: 'Grabar solo esta',
           run: () => start(t.id),
         })
+      // si la que sigue se comió el final, se pegan las dos y se mueve la barra
+      const next = album.tracks[album.tracks.indexOf(t) + 1]
+      const join = next?.take ? { title: next.title || next.position, run: () => void rebuild([t.id, next.id], t.id) } : undefined
       // la grabación de corrido de donde salió (o la última que la incluye)
       const holds = album.sides?.filter((x) => x.trackIds.includes(t.id)) ?? []
       const source = holds.find((x) => x.id === take.from) ?? holds.at(-1)
@@ -437,6 +481,7 @@ export default function App() {
             onClose={close}
             onSide={() => setPanel({ type: 'side', id: source.id })}
             onRerecord={rerecord}
+            join={join}
             onOwn={alone ? () => setPanel({ type: 'track', id: t.id, whole: false }) : undefined}
             onSave={async ([start, end]) => {
               const wav = await loadTake(source.audioId)
@@ -468,6 +513,7 @@ export default function App() {
           onClose={close}
           onWhole={source ? () => setPanel({ type: 'track', id: t.id, whole: true }) : undefined}
           onRerecord={rerecord}
+          join={join}
           onSave={([start, end], seconds) => {
             editTrack(t.id, { take: { ...take, trim: start < 0.05 && end > seconds - 0.05 ? undefined : { start, end } } })
             notify('Recorte guardado')
@@ -477,7 +523,7 @@ export default function App() {
       )
     }
     const side = album.sides?.find((x) => x.id === panel.id)
-    return side ? <Editor key={`${side.audioId}-${side.trackIds.join()}`} {...sideEditor(side)} /> : undefined
+    return side ? <Editor key={`${side.audioId}-${side.trackIds.join()}-${panel.focus}`} focus={panel.focus} {...sideEditor(side)} /> : undefined
   }
 
   function sideEditor(side: Side): EditorProps {
@@ -620,7 +666,7 @@ export default function App() {
                           {live(t.id) && <Live text={live(t.id)!.text} state={live(t.id)!.state} />}
                           {!recording && t.take && (
                             <>
-                              <IconButton icon={Play} tip="Escuchar y recortar" onClick={() => setPanel({ type: 'track', id: t.id })} />
+                              <IconButton icon={Play} tip="Escuchar y recortar" disabled={!!busy} onClick={() => openTrack(t)} />
                               <IconButton icon={Download} tip={`Descargar ${extension(format).toUpperCase()}`} disabled={!!busy} onClick={() => exportOne(t)} />
                             </>
                           )}
@@ -638,6 +684,8 @@ export default function App() {
                 sides={album.sides ?? []}
                 tracks={[...album.tracks, ...(album.removed ?? [])]}
                 picked={picked.length}
+                joinable={album.tracks.filter((t) => picked.includes(t.id) && t.take).length}
+                onJoin={() => void rebuild(picked)}
                 disabled={recording}
                 onCut={(side) => setPanel({ type: 'side', id: side.id })}
                 onUsePicked={(side) => {

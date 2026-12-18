@@ -25,6 +25,8 @@ export interface EditorProps {
   onClose(): void
   /** volver a los cortes del lado del que salió esta rola */
   onSide?(): void
+  /** qué barra queda elegida al abrir */
+  focus?: number
   /** dónde empiezan las demás rolas de la grabación, solo como referencia */
   marks?: number[]
   /** la onda es la grabación entera y se elige el tramo de una rola */
@@ -34,6 +36,8 @@ export interface EditorProps {
   /** y de regreso */
   onOwn?(): void
   onRerecord?(): void
+  /** pegar esta rola con la que sigue para mover dónde se separan */
+  join?: { title: string; run(): void }
 }
 
 const CLOSEST = 2 // segundos visibles con el zoom al máximo
@@ -48,7 +52,7 @@ export function Editor(props: EditorProps) {
   const [view, setView] = useState({ zoom: 1, from: 0 })
   const [sound, setSound] = useState<Blob>()
   const [bounds, setBounds] = useState<number[]>([])
-  const [active, setActive] = useState(0)
+  const [active, setActive] = useState(props.focus ?? 0)
   const [playing, setPlaying] = useState(false)
   const [head, setHead] = useState(0)
   const [saving, setSaving] = useState(false)
@@ -276,6 +280,11 @@ export function Editor(props: EditorProps) {
           {props.onRerecord && <IconButton icon={Mic} tip="Volver a grabar solo esta rola" onClick={props.onRerecord} />}
         </div>
         <div className="segments-list">
+          {props.join && (
+            <button type="button" onClick={props.join.run}>
+              Unir con «{props.join.title}»
+            </button>
+          )}
           {labels.length > 1 &&
             labels.map((label, i) => (
               <button key={i} type="button" className={head >= bounds[i] && head < bounds[i + 1] ? 'on' : ''} disabled={!url} onClick={() => play(bounds[i], bounds[i + 1])}>

@@ -9,6 +9,17 @@ export async function sliceWav(wav: Blob, start: number, end: number): Promise<B
   return new Blob([header(data.size, rate), data], { type: 'audio/wav' })
 }
 
+/** Pega WAV de encodeWav uno tras otro, sin tocar las muestras. `marks`: dónde empieza cada uno y el final. */
+export async function joinWavs(wavs: Blob[]) {
+  const rates = await Promise.all(wavs.map(async (w) => new DataView(await w.slice(0, HEADER).arrayBuffer()).getUint32(24, true)))
+  if (rates.some((r) => r !== rates[0])) throw new Error('Esas rolas se grabaron con distinta frecuencia y no se pueden unir')
+  const data = wavs.map((w) => w.slice(HEADER))
+  const marks = [0]
+  let frames = 0
+  for (const d of data) marks.push((frames += d.size / 6) / rates[0])
+  return { wav: new Blob([header(frames * 6, rates[0]), ...data], { type: 'audio/wav' }), marks }
+}
+
 export function encodeWav(chunks: Int32Array[], sampleRate: number): Blob {
   const parts = chunks.map((chunk) => {
     const bytes = new Uint8Array(chunk.length * 3)
